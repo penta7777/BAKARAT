@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  test:
+    name: Run unit tests
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: [3.11]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Cache pip
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-${{ hashFiles('**/requirements.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-pip-
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          if [ -f ai_services/requirements.txt ]; then pip install -r ai_services/requirements.txt || true; fi
+          pip install pytest pytest-asyncio httpx rich uvicorn
+
+      - name: Start backend (for integration tests)
+        env:
+          ENABLE_DOCS: 'False'
+        run: |
+          nohup python -m uvicorn ai_services.main:app --host 127.0.0.1 --port 8000 >/dev/null 2>&1 &
+          # Poll the readiness endpoint instead of sleeping; fail if not ready after retries
+          for i in {1..30}; do
+            if curl --silent --fail http://127.0.0.1:8000/health/ready; then
+              echo "Server ready"
+              break
+            fi
+            echo "Waiting for server... ($i/30)"
+            sleep 1
+          done
+          curl --silent --fail http://127.0.0.1:8000/health/ready || (echo "Server did not start" && exit 1)
+
+      - name: Run tests (folder `tests`)
+        run: |
+          pytest -q
